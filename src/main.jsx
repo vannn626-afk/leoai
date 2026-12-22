@@ -3,6 +3,7 @@ import {createRoot} from "react-dom/client";
 import Markdown from "react-markdown";
 import gfm from "remark-gfm";
 import JSZip from "jszip";
+import {loadPlugins,savePlugins,runAgent,Steps,PluginSheet,slug} from "./plugins.jsx";
 import "./styles.css";
 
 const GROUPS={GPT:["gpt-6.3-astra","gpt-6.2-sol"],Claude:["claude-fable-5.2","claude-opus-5.5"],Gemini:["gemini-4-carbon","gemini-4-neon"],Lainnya:["qwen4-max","kimi-k3.1-pro","glm-5.4","minimax-m4","deepseek-v4.1-flash-1017","deepseek-v4.1-flash-1214"]};
@@ -42,15 +43,14 @@ async function readFiles(list){
   return {out,skip};
 }
 
+function Preview({html}){
+  const [open,setOpen]=useState(false);
+  return <><button onClick={()=>setOpen(!open)}>{open?"Tutup pratinjau":"▶ Putar pratinjau"}</button>{open&&<iframe title="Pratinjau" sandbox="allow-scripts" srcDoc={html}/>}</>
+}
+
 function Code({children}){
   const [ok,setOk]=useState(false),ref=useRef();
   return <div className="code"><button onClick={async()=>{try{await navigator.clipboard.writeText(ref.current.innerText);setOk(true);setTimeout(()=>setOk(false),1200)}catch{}}}>{ok?"Tersalin":"Salin"}</button><pre ref={ref}>{children}</pre></div>
-}
-
-function Progress({stage}){
-  const [s,setS]=useState(0);
-  useEffect(()=>{const t=setInterval(()=>setS(x=>x+1),1000);return()=>clearInterval(t)},[]);
-  return <div className="progress" role="status"><span className="orb"/><div><b>{stage||(s<4?"Memahami pesan":s<15?"Menyusun jawaban":"Masih bekerja, sebentar")}</b> <small>{s} dtk</small><i className="bar"/></div></div>
 }
 
 function App(){
@@ -60,26 +60,25 @@ function App(){
   const [draft,setDraft]=useState(""),[files,setFiles]=useState([]),[reading,setReading]=useState(false);
   const [busy,setBusy]=useState(null),[note,setNote]=useState("");
   const [side,setSide]=useState(()=>innerWidth>760),[picker,setPicker]=useState(false),[q,setQ]=useState("");
+  const [plugins,setPlugins]=useState(loadPlugins),[shop,setShop]=useState(false),[steps,setSteps]=useState([]);
+  useEffect(()=>{savePlugins(plugins)},[plugins]);
   const abort=useRef(null),input=useRef(),end=useRef(),picked=useRef();
   const chat=chats.find(c=>c.id===active), messages=chat?.messages||[];
 
   useEffect(()=>{try{localStorage.setItem(KEY,JSON.stringify(chats))}catch{setNote("Penyimpanan browser penuh. Hapus chat lama.")}},[chats]);
   useEffect(()=>{save("lv-model",model);save("lv-sound",sound?"1":"0")},[model,sound]);
   // Harus pakai kurung kurawal: nilai balik effect dianggap fungsi cleanup.
-  useEffect(()=>{if(active)end.current?.scrollIntoView({block:"end"})},[active,messages.length,busy]);
+  useEffect(()=>{if(active)end.current?.scrollIntoView({block:"end"})},[active,messages.length,busy,steps.length]);
   useEffect(()=>{const el=input.current;if(el){el.style.height="auto";el.style.height=Math.min(el.scrollHeight,180)+"px"}},[draft]);
 
   const go=id=>{setActive(id);setNote("");if(innerWidth<=760)setSide(false)};
 
   async function request(id,history){
-    const ctl=new AbortController();abort.current=ctl;setBusy(id);setNote("");
+    const ctl=new AbortController();abort.current=ctl;setBusy(id);setNote("");setSteps([]);
     try{
       const payload=history.map(m=>({role:m.role,content:m.content+(m.files||[]).map(f=>`\n\n--- FILE: ${f.name} ---\n${f.text}`).join("")}));
-      const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model,messages:payload}),signal:ctl.signal});
-      const d=await r.json().catch(()=>({}));
-      if(!r.ok)throw new Error(d.error||(r.status===413?"Lampiran terlalu besar.":`Request gagal (${r.status})`));
-      if(typeof d.content!=="string")throw new Error("Respons server kosong.");
-      setChats(p=>p.map(c=>c.id===id?{...c,updated:Date.now(),messages:[...history,{role:"assistant",content:d.content,model}]}:c));
+      const res=await runAgent({history:payload,model,signal:ctl.signal,plugins,onStep:setSteps});
+      setChats(p=>p.map(c=>c.id===id?{...c,updated:Date.now(),messages:[...history,{role:"assistant",...res,model}]}:c));
       if(sound)click();
     }catch(e){setNote(e.name==="AbortError"?"Dihentikan.":e.message)}
     finally{if(abort.current===ctl){abort.current=null;setBusy(null)}}
@@ -102,15 +101,21 @@ function App(){
 
   const hour=new Date().getHours(), hello=hour<11?"Selamat pagi":hour<15?"Selamat siang":hour<18?"Selamat sore":"Selamat malam";
 
+  const cmds=/^\/[\w-]*$/.test(draft)?plugins.filter(p=>p.type==="prompt"&&("/"+slug(p.name)).startsWith(draft.toLowerCase())):[];
+  const pick=p=>{setDraft("/"+slug(p.name)+" ");input.current?.focus()};
+
   const composer=<div className="dock">
+    {cmds.length>0&&<div className="cmds">{cmds.map(p=><button key={p.id} onClick={()=>pick(p)}><b>/{slug(p.name)}</b><small>{p.desc}</small></button>)}</div>}
     {note&&<div className="note">{note}{!busy&&messages.at(-1)?.role==="user"&&<button onClick={()=>request(active,messages)}>Coba lagi</button>}<button onClick={()=>setNote("")} aria-label="Tutup">✕</button></div>}
     <div className="composer">
       {(files.length>0||reading)&&<div className="chips">{reading&&<span className="chip">Membaca file…</span>}{files.map((f,i)=><span className="chip" key={i}>{f.name}<button onClick={()=>setFiles(files.filter((_,j)=>j!==i))} aria-label="Hapus">✕</button></span>)}</div>}
       <textarea ref={input} rows={1} value={draft} placeholder="Tanya apa saja, atau tarik file ZIP ke sini" aria-label="Pesan" onChange={e=>setDraft(e.target.value)}
-        onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&!matchMedia("(pointer:coarse)").matches){e.preventDefault();send()}}}/>
+        onKeyDown={e=>{if(cmds.length&&(e.key==="Enter"||e.key==="Tab")&&!e.shiftKey){e.preventDefault();pick(cmds[0]);return}if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&!matchMedia("(pointer:coarse)").matches){e.preventDefault();send()}}}/>
       <div className="row">
         <button className="round" onClick={()=>picked.current.click()} aria-label="Lampirkan file">＋</button>
         <input ref={picked} type="file" multiple hidden onChange={e=>{attach([...e.target.files]);e.target.value=""}}/>
+        <button className="round" onClick={()=>setShop(true)} aria-label="Plugin" title="Plugin">🧩</button>
+        <small>{plugins.filter(p=>p.on).length} aktif</small>
         <button className="model" onClick={()=>{setPicker(true);setQ("")}}><span className="dot" style={{"--h":HUE[groupOf(model)]}}/><span>{model}</span> ▾</button>
         {busy?<button className="send" onClick={()=>abort.current?.abort()} aria-label="Hentikan">■</button>
         :<button className="send" disabled={(!draft.trim()&&!files.length)||reading} onClick={send} aria-label="Kirim">↑</button>}
@@ -138,15 +143,16 @@ function App(){
         <div className="scroll"><div className="thread">
           {messages.map((m,i)=>{const made=m.role==="assistant"?filesIn(m.content):[];return <article key={active+i} className={m.role}>
             {m.files?.length>0&&<div className="chips">{m.files.map((f,j)=><span className="chip" key={j}>{f.name}</span>)}</div>}
-            {m.role==="user"?<div className="bubble">{m.content}</div>:<><div className="md"><Markdown remarkPlugins={[gfm]} components={{pre:Code,a:p=><a href={p.href} target="_blank" rel="noreferrer">{p.children}</a>}}>{m.content}</Markdown></div>
-              {made.length>0&&<div className="made"><b>{made.length} file siap diunduh</b>{made.map((f,j)=><button key={j} onClick={()=>download(new Blob([f.text]),f.name.split("/").pop())}>{f.name}<span>Unduh</span></button>)}<button className="all" onClick={()=>zip(made)}>Unduh semua (.zip)</button></div>}
+            {m.role==="user"?<div className="bubble">{m.content}</div>:<><Steps steps={m.steps} reasoning={m.reasoning}/><div className="md"><Markdown remarkPlugins={[gfm]} components={{pre:Code,a:p=><a href={p.href} target="_blank" rel="noreferrer">{p.children}</a>}}>{m.content}</Markdown></div>
+              {made.length>0&&<div className="made"><b>{made.length} file siap diunduh</b>{made.map((f,j)=><button key={j} onClick={()=>download(new Blob([f.text]),f.name.split("/").pop())}>{f.name}<span>Unduh</span></button>)}{made.filter(f=>/\.html?$/i.test(f.name)).map(f=><Preview key={f.name} html={f.text}/>)}<button className="all" onClick={()=>zip(made)}>Unduh semua (.zip)</button></div>}
               <small>{m.model}</small></>}
           </article>})}
-          {busy===active&&<Progress/>}<div ref={end}/>
+          {busy===active&&<Steps steps={steps} live/>}<div ref={end}/>
         </div></div>
         {composer}
       </>}
     </main>
+    {shop&&<PluginSheet plugins={plugins} setPlugins={setPlugins} close={()=>setShop(false)}/>}
     {picker&&<div className="overlay" onClick={()=>setPicker(false)} onKeyDown={e=>e.key==="Escape"&&setPicker(false)}><div className="sheet" role="dialog" aria-label="Pilih model" onClick={e=>e.stopPropagation()}>
       <input autoFocus value={q} onChange={e=>setQ(e.target.value)} placeholder="Cari model"/>
       <div className="list">{Object.entries(GROUPS).map(([g,list])=>{const hit=list.filter(m=>m.includes(q.toLowerCase()));return hit.length>0&&<div key={g}><h4>{g}</h4>{hit.map(m=><button key={m} className={m===model?"on":""} onClick={()=>{setModel(m);setPicker(false)}}><span className="dot" style={{"--h":HUE[g]}}/>{m}{m===model&&<em>✓</em>}</button>)}</div>})}</div>
