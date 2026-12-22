@@ -18,7 +18,7 @@ export default async function handler(req, res) {
     const upstream = await fetch(`${BASE_URL}/chat/completions`, {
       method: "POST",
       headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: [{ role: "system", content: SYSTEM }, ...messages], temperature, stream: false })
+      body: JSON.stringify({ model, messages: messages[0].role === "system" ? [{ role: "system", content: `${SYSTEM}\n\n${messages[0].content}` }, ...messages.slice(1)] : [{ role: "system", content: SYSTEM }, ...messages], temperature, stream: false })
     });
     const raw = await upstream.text();
     let data;
@@ -29,7 +29,8 @@ export default async function handler(req, res) {
     }
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== "string") return res.status(502).json({ error: "Format respons provider tidak dikenali.", details: data });
-    return res.status(200).json({ content, usage: data.usage || null, model: data.model || model });
+    const msg = data.choices[0].message;
+    return res.status(200).json({ content, reasoning: msg.reasoning_content || msg.reasoning || null, usage: data.usage || null, model: data.model || model });
   } catch (error) {
     return res.status(500).json({ error: error?.message || "Gagal menghubungi provider." });
   }
