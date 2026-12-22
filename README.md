@@ -44,3 +44,7 @@ Confirm this route and response schema with the provider's official documentatio
 - Conversation history is stored in the current browser's local storage. It is not synced between devices.
 - The model IDs are taken from the list supplied by the project owner and have not been validated against live provider access.
 - Add authentication, rate limiting, and abuse protection before making the app public.
+
+## Lampiran dan unduhan
+
+Lampirkan file teks/kode atau ZIP (maks. 200 ribu karakter). File buatan AI bisa diunduh satuan atau sebagai ZIP.
