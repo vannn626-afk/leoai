@@ -1,150 +1,162 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
-import { AnimatePresence, motion } from "framer-motion";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { Plus, PanelLeftClose, PanelLeftOpen, Send, Copy, Check, ChevronDown, MessageSquare, Trash2, Sparkles, Menu, X, ArrowUpRight, Bot, AlertCircle } from "lucide-react";
+import React,{useEffect,useRef,useState} from "react";
+import {createRoot} from "react-dom/client";
+import Markdown from "react-markdown";
+import gfm from "remark-gfm";
+import JSZip from "jszip";
 import "./styles.css";
 
-const GROUPS = [
-  { name: "GPT", models: ["gpt-6.3-astra", "gpt-6.2-sol"] },
-  { name: "Claude", models: ["claude-fable-5.2", "claude-opus-5.5"] },
-  { name: "Gemini", models: ["gemini-4-carbon", "gemini-4-neon"] },
-  { name: "Other", models: ["qwen4-max", "kimi-k3.1-pro", "glm-5.4", "minimax-m4", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214"] }
-];
-const STORAGE = "leovan-ai-chats-v1";
-const fadeUp = { initial: { opacity: 0, y: 14 }, animate: { opacity: 1, y: 0 }, transition: { duration: .48, ease: [.22, 1, .36, 1] } };
+const GROUPS={GPT:["gpt-6.3-astra","gpt-6.2-sol"],Claude:["claude-fable-5.2","claude-opus-5.5"],Gemini:["gemini-4-carbon","gemini-4-neon"],Lainnya:["qwen4-max","kimi-k3.1-pro","glm-5.4","minimax-m4","deepseek-v4.1-flash-1017","deepseek-v4.1-flash-1214"]};
+const HUE={GPT:160,Claude:18,Gemini:220,Lainnya:275};
+const groupOf=m=>Object.keys(GROUPS).find(g=>GROUPS[g].includes(m))||"Lainnya";
+const KEY="leovan-ai-chats-v1", LIMIT=200000;
+const TEXT=/\.(txt|md|jsx?|tsx?|json|html?|css|scss|py|java|kt|c|h|cpp|cs|go|rs|rb|php|sh|ya?ml|toml|xml|csv|sql|vue|svelte|env\.example|gitignore)$/i;
+const FILE_RE=/(`{3,})[^\n`]*?file=([^\n]+)\n([\s\S]*?)\n\1/g;
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const load=()=>{try{const d=JSON.parse(localStorage.getItem(KEY));return Array.isArray(d)?d.filter(c=>c&&Array.isArray(c.messages)):[]}catch{return []}};
+const pref=(k,d)=>{try{return localStorage.getItem(k)??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
 
-function App() {
-  const [chats, setChats] = useState(() => { try { return JSON.parse(localStorage.getItem(STORAGE) || "[]"); } catch { return []; } });
-  const [activeId, setActiveId] = useState(null);
-  const [model, setModel] = useState("gpt-6.2-sol");
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [modelOpen, setModelOpen] = useState(false);
-  const [copied, setTersalin] = useState("");
-  const inputRef = useRef(null);
-  const bottomRef = useRef(null);
-  const sendingRef = useRef(false);
-  const messages = chats.find(c => c.id === activeId)?.messages || [];
+let audio;
+function click(){try{audio??=new AudioContext();audio.resume();const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;o.type="triangle";o.frequency.setValueAtTime(720,t);o.frequency.exponentialRampToValueAtTime(260,t+.05);g.gain.setValueAtTime(.09,t);g.gain.exponentialRampToValueAtTime(.001,t+.07);o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.08)}catch{}}
 
-  useEffect(() => { try { localStorage.setItem(STORAGE, JSON.stringify(chats)); } catch (e) { console.warn("Riwayat tidak dapat disimpan:", e); } }, [chats]);
-  useEffect(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }), [messages, busy]);
+function download(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+async function zip(files){const z=new JSZip();files.forEach(f=>z.file(f.name,f.text));download(await z.generateAsync({type:"blob",compression:"DEFLATE"}),"leovan-files.zip")}
+const filesIn=s=>[...String(s).matchAll(FILE_RE)].map(m=>({name:m[2].trim().replace(/^["']|["']$/g,"").replace(/^(\.\.?\/|\/)+/,""),text:m[3]}));
 
-  const orderedChats = useMemo(() => [...chats].sort((a,b) => b.updatedAt - a.updatedAt), [chats]);
-  const newChat = () => { setActiveId(null); setDraft(""); setError(""); inputRef.current?.focus(); };
-  const patchChat = (id, fn) => setChats(prev => prev.map(c => c.id === id ? fn(c) : c));
+async function readFiles(list){
+  const out=[],skip=[];let total=0;
+  const add=(name,text)=>{if(total+text.length>LIMIT)skip.push(name);else{total+=text.length;out.push({name,text})}};
+  for(const f of list){
+    try{
+      if(f.size>20e6)skip.push(f.name);
+      else if(/\.zip$/i.test(f.name)){
+        const z=await JSZip.loadAsync(f);
+        for(const e of Object.values(z.files)){
+          if(e.dir||/(^|\/)(node_modules|\.git|dist)\//.test(e.name))continue;
+          if(TEXT.test(e.name))add(e.name,await e.async("string"));else skip.push(e.name);
+        }
+      }else if(TEXT.test(f.name)||f.type.startsWith("text/"))add(f.name,await f.text());
+      else skip.push(f.name);
+    }catch{skip.push(f.name)}
+  }
+  return {out,skip};
+}
 
-  async function send() {
-    const prompt = draft.trim();
-    if (!prompt || busy || sendingRef.current) return;
-    sendingRef.current = true;
-    const id = activeId || (globalThis.crypto?.randomUUID?.() || `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`);
-    const old = chats.find(c => c.id === id);
-    const next = [...(old?.messages || []), { role: "user", content: prompt }];
-    const chat = old
-      ? { ...old, messages: next, updatedAt: Date.now(), model }
-      : { id, title: prompt.slice(0, 48) + (prompt.length > 48 ? "…" : ""), messages: next, updatedAt: Date.now(), model };
-    setChats(prev => old ? prev.map(c => c.id === id ? chat : c) : [chat, ...prev]);
-    setActiveId(id); setDraft(""); if (inputRef.current) inputRef.current.style.height = "auto"; setBusy(true); setError("");
-    try {
-      const response = await fetch("/api/chat", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, messages: next, temperature: .7 })
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || `Request gagal (${response.status})`);
-      if (typeof data.content !== "string") throw new Error("Respons provider tidak memiliki isi jawaban.");
-      patchChat(id, c => ({ ...c, messages: [...c.messages, { role: "assistant", content: data.content, model: data.model || model }], updatedAt: Date.now() }));
-    } catch (e) { setError(e.message || "Terjadi kesalahan."); }
-    finally { sendingRef.current = false; setBusy(false); inputRef.current?.focus(); }
+function Code({children}){
+  const [ok,setOk]=useState(false),ref=useRef();
+  return <div className="code"><button onClick={async()=>{try{await navigator.clipboard.writeText(ref.current.innerText);setOk(true);setTimeout(()=>setOk(false),1200)}catch{}}}>{ok?"Tersalin":"Salin"}</button><pre ref={ref}>{children}</pre></div>
+}
+
+function Progress({stage}){
+  const [s,setS]=useState(0);
+  useEffect(()=>{const t=setInterval(()=>setS(x=>x+1),1000);return()=>clearInterval(t)},[]);
+  return <div className="progress" role="status"><span className="orb"/><div><b>{stage||(s<4?"Memahami pesan":s<15?"Menyusun jawaban":"Masih bekerja, sebentar")}</b> <small>{s} dtk</small><i className="bar"/></div></div>
+}
+
+function App(){
+  const [chats,setChats]=useState(load),[active,setActive]=useState(null);
+  const [model,setModel]=useState(()=>pref("lv-model","gpt-6.2-sol"));
+  const [sound,setSound]=useState(()=>pref("lv-sound","1")==="1");
+  const [draft,setDraft]=useState(""),[files,setFiles]=useState([]),[reading,setReading]=useState(false);
+  const [busy,setBusy]=useState(null),[note,setNote]=useState("");
+  const [side,setSide]=useState(()=>innerWidth>760),[picker,setPicker]=useState(false),[q,setQ]=useState("");
+  const abort=useRef(null),input=useRef(),end=useRef(),picked=useRef();
+  const chat=chats.find(c=>c.id===active), messages=chat?.messages||[];
+
+  useEffect(()=>{try{localStorage.setItem(KEY,JSON.stringify(chats))}catch{setNote("Penyimpanan browser penuh. Hapus chat lama.")}},[chats]);
+  useEffect(()=>{save("lv-model",model);save("lv-sound",sound?"1":"0")},[model,sound]);
+  // Harus pakai kurung kurawal: nilai balik effect dianggap fungsi cleanup.
+  useEffect(()=>{if(active)end.current?.scrollIntoView({block:"end"})},[active,messages.length,busy]);
+  useEffect(()=>{const el=input.current;if(el){el.style.height="auto";el.style.height=Math.min(el.scrollHeight,180)+"px"}},[draft]);
+
+  const go=id=>{setActive(id);setNote("");if(innerWidth<=760)setSide(false)};
+
+  async function request(id,history){
+    const ctl=new AbortController();abort.current=ctl;setBusy(id);setNote("");
+    try{
+      const payload=history.map(m=>({role:m.role,content:m.content+(m.files||[]).map(f=>`\n\n--- FILE: ${f.name} ---\n${f.text}`).join("")}));
+      const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model,messages:payload}),signal:ctl.signal});
+      const d=await r.json().catch(()=>({}));
+      if(!r.ok)throw new Error(d.error||(r.status===413?"Lampiran terlalu besar.":`Request gagal (${r.status})`));
+      if(typeof d.content!=="string")throw new Error("Respons server kosong.");
+      setChats(p=>p.map(c=>c.id===id?{...c,updated:Date.now(),messages:[...history,{role:"assistant",content:d.content,model}]}:c));
+      if(sound)click();
+    }catch(e){setNote(e.name==="AbortError"?"Dihentikan.":e.message)}
+    finally{if(abort.current===ctl){abort.current=null;setBusy(null)}}
+  }
+  function send(){
+    const text=draft.trim();
+    if((!text&&!files.length)||busy||abort.current||reading)return;
+    const id=active||uid(), history=[...messages,{role:"user",content:text||"Periksa file terlampir.",files}];
+    setChats(p=>chat?p.map(c=>c.id===id?{...c,messages:history,updated:Date.now()}:c):[{id,title:(text||files[0].name).slice(0,48),messages:history,updated:Date.now()},...p]);
+    setActive(id);setDraft("");setFiles([]);request(id,history);
+  }
+  async function attach(list){
+    if(!list.length)return;
+    setReading(true);
+    const {out,skip}=await readFiles(list);
+    setFiles(p=>{let n=0;return [...p,...out].filter(f=>(n+=f.text.length)<=LIMIT)});
+    setNote(skip.length?`${skip.length} file dilewati (bukan teks atau terlalu besar).`:"");
+    setReading(false);
   }
 
-  async function copy(text, key) {
-    try { await navigator.clipboard.writeText(text); setTersalin(key); setTimeout(() => setTersalin(""), 1400); }
-    catch { setError("Clipboard tidak tersedia. Coba melalui browser HTTPS."); }
-  }
-  function removeChat(id, e) {
-    e?.stopPropagation(); setChats(prev => prev.filter(c => c.id !== id));
-    if (activeId === id) setActiveId(null);
-  }
-  function onKey(e) {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
-    if (e.key === "Escape") setModelOpen(false);
-  }
-  function resizeInput(e) {
-    const el = e.currentTarget;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }
+  const hour=new Date().getHours(), hello=hour<11?"Selamat pagi":hour<15?"Selamat siang":hour<18?"Selamat sore":"Selamat malam";
 
-  return <div className="app">
-    <AnimatePresence initial={false}>
-      {sidebarOpen && <motion.aside className="sidebar" initial={{ width: 0, opacity: 0 }} animate={{ width: 258, opacity: 1 }} exit={{ width: 0, opacity: 0 }} transition={{ duration: .28, ease: [.22,1,.36,1] }}>
-        <div className="side-inner">
-          <div className="brand-row"><div className="brand-symbol">L<span>.</span></div><div className="brand-word">LEOVAN<span>AI</span></div><button className="icon-btn close-side" onClick={() => setSidebarOpen(false)} aria-label="Close sidebar"><PanelLeftClose size={17}/></button></div>
-          <button className="new-chat" onClick={newChat}><Plus size={16}/> <span>Percakapan baru</span><kbd>⌘ K</kbd></button>
-          <div className="side-heading">RIWAYAT CHAT</div>
-          <div className="history">
-            {orderedChats.length === 0 ? <p className="history-empty">Percakapan kamu<br/>akan muncul di sini.</p> : orderedChats.map(c =>
-              <button key={c.id} className={`history-item ${activeId === c.id ? "active" : ""}`} onClick={() => {setActiveId(c.id);setError("");}}>
-                <MessageSquare size={14}/><span>{c.title}</span><span className="delete" onClick={e => removeChat(c.id,e)}><Trash2 size={13}/></span>
-              </button>
-            )}
-          </div>
-          <div className="side-footer"><div className="avatar">L</div><div><b>LEOVAN</b><small>Ruang pribadi</small></div><i/></div>
-        </div>
-      </motion.aside>}
-    </AnimatePresence>
-
-    <main className="main">
-      <header className="topbar">
-        <div className="crumb">{!sidebarOpen && <button className="icon-btn" onClick={() => setSidebarOpen(true)}><PanelLeftOpen size={17}/></button>}<span>Ruang kerja</span><b>/</b><strong>{activeId ? "Percakapan" : "Chat baru"}</strong></div>
-        <div className="model-area">
-          <button className={`model-trigger ${modelOpen ? "is-open" : ""}`} onClick={() => setModelOpen(v => !v)}><span className="model-dot"/>{model}<ChevronDown size={14}/></button>
-          <AnimatePresence>{modelOpen && <motion.div className="model-dropdown" initial={{opacity:0,y:8,scale:.98}} animate={{opacity:1,y:0,scale:1}} exit={{opacity:0,y:6,scale:.98}} transition={{duration:.16}}>
-            {GROUPS.map(g => <div key={g.name}><div className="model-group">{g.name}</div>{g.models.map(m => <button key={m} className={model===m?"chosen":""} onClick={() => {setModel(m);setModelOpen(false);}}>{m}{model===m && <Check size={13}/>}</button>)}</div>)}
-          </motion.div>}</AnimatePresence>
-        </div>
-      </header>
-
-      <div className="chat-scroll">
-        <AnimatePresence mode="wait">
-          {messages.length === 0 ? <motion.section key="welcome" className="welcome" {...fadeUp}>
-            <div className="eyebrow"><span/> TEMAN BERPIKIR DIGITAL</div>
-            <h1>Mulai dari<br/><em>sebuah ide.</em></h1>
-            <p>Tanyakan apa saja, pelajari hal baru, dan kembangkan ide kamu<br className="desktop-break"/> dalam satu ruang yang sederhana.</p>
-            <div className="prompt-grid">
-              {[
-                ["Belajar", "Jelaskan cara kerja API dengan contoh sederhana."],
-                ["Berkreasi", "Bantu saya merancang aplikasi web yang rapi."],
-                ["Cari ide", "Beri saya sudut pandang baru tentang ide ini."]
-              ].map(([label, value], i) => <motion.button className="prompt-card" key={label} initial={{opacity:0,y:15}} animate={{opacity:1,y:0}} transition={{delay:.13+i*.08,duration:.42}} onClick={() => {setDraft(value);inputRef.current?.focus();}}><span>{label}</span><ArrowUpRight size={15}/><small>{value}</small></motion.button>)}
-            </div>
-          </motion.section> : <motion.section key={activeId} className="conversation" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} transition={{duration:.25}}>
-            {messages.map((m,i) => <motion.article className={`message ${m.role}`} key={`${activeId}-${i}`} initial={{opacity:0,y:9}} animate={{opacity:1,y:0}} transition={{duration:.25}}>
-              <div className="message-label">{m.role === "user" ? <><span className="user-dot"/> KAMU</> : <><span className="assistant-mark">L.</span> LEOVAN AI <span className="used-model">{m.model || model}</span></>}</div>
-              <div className="message-body"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{code({inline, children, ...props}) { return inline ? <code {...props}>{children}</code> : <pre><div className="code-top"><span>CODE</span><button onClick={() => copy(String(children).replace(/\n$/, ""), `code-${i}`)}>{copied===`code-${i}`?<Check size={13}/>:<Copy size={13}/>} {copied===`code-${i}`?"Tersalin":"Salin"}</button></div><code {...props}>{children}</code></pre>; }}}>{m.content}</ReactMarkdown></div>
-              {m.role === "assistant" && <button className="copy-answer" onClick={() => copy(m.content,`answer-${i}`)}>{copied===`answer-${i}`?<Check size={13}/>:<Copy size={13}/>} {copied===`answer-${i}`?"Tersalin":"Salin jawaban"}</button>}
-            </motion.article>)}
-            {busy && <motion.div className="thinking" initial={{opacity:0}} animate={{opacity:1}}><span className="assistant-mark">L.</span><div><b>Sedang berpikir</b><span className="typing"><i/><i/><i/></span></div></motion.div>}
-            <div ref={bottomRef}/>
-          </motion.section>}
-        </AnimatePresence>
+  const composer=<div className="dock">
+    {note&&<div className="note">{note}{!busy&&messages.at(-1)?.role==="user"&&<button onClick={()=>request(active,messages)}>Coba lagi</button>}<button onClick={()=>setNote("")} aria-label="Tutup">✕</button></div>}
+    <div className="composer">
+      {(files.length>0||reading)&&<div className="chips">{reading&&<span className="chip">Membaca file…</span>}{files.map((f,i)=><span className="chip" key={i}>{f.name}<button onClick={()=>setFiles(files.filter((_,j)=>j!==i))} aria-label="Hapus">✕</button></span>)}</div>}
+      <textarea ref={input} rows={1} value={draft} placeholder="Tanya apa saja, atau tarik file ZIP ke sini" aria-label="Pesan" onChange={e=>setDraft(e.target.value)}
+        onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&!matchMedia("(pointer:coarse)").matches){e.preventDefault();send()}}}/>
+      <div className="row">
+        <button className="round" onClick={()=>picked.current.click()} aria-label="Lampirkan file">＋</button>
+        <input ref={picked} type="file" multiple hidden onChange={e=>{attach([...e.target.files]);e.target.value=""}}/>
+        <button className="model" onClick={()=>{setPicker(true);setQ("")}}><span className="dot" style={{"--h":HUE[groupOf(model)]}}/><span>{model}</span> ▾</button>
+        {busy?<button className="send" onClick={()=>abort.current?.abort()} aria-label="Hentikan">■</button>
+        :<button className="send" disabled={(!draft.trim()&&!files.length)||reading} onClick={send} aria-label="Kirim">↑</button>}
       </div>
+    </div>
+  </div>;
 
-      <div className="composer-wrap">
-        {error && <motion.div className="error-note" initial={{opacity:0,y:5}} animate={{opacity:1,y:0}}><AlertCircle size={15}/>{error}<button onClick={() => setError("")}><X size={14}/></button></motion.div>}
-        <div className="composer">
-          <textarea ref={inputRef} value={draft} onChange={e => {setDraft(e.target.value); resizeInput(e);}} onKeyDown={onKey} placeholder="Tulis pesan di sini..." rows={1} aria-label="Message"/>
-          <div className="composer-bottom"><span className="composer-hint">SHIFT + ENTER UNTUK BARIS BARU</span><button className={`send-btn ${draft.trim() && !busy ? "ready" : ""}`} disabled={!draft.trim() || busy} onClick={send} aria-label="Send message">{busy ? <span className="spinner"/> : <Send size={16}/>}</button></div>
-        </div>
-        <div className="disclaimer">LEOVAN AI bisa keliru. Periksa kembali informasi penting.</div>
-      </div>
+  return <div className="app" onClickCapture={e=>{if(sound&&e.target.closest("button"))click()}} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();attach([...e.dataTransfer.files])}}>
+    {side&&<><div className="shade" onClick={()=>setSide(false)}/><aside>
+      <div className="brand">Leovan AI<button onClick={()=>setSide(false)} aria-label="Tutup menu">⇤</button></div>
+      <button className="new" onClick={()=>{go(null);setDraft("");setFiles([])}}>＋ Chat baru</button>
+      <nav>{[...chats].sort((a,b)=>(b.updated||b.updatedAt)-(a.updated||a.updatedAt)).map(c=><div key={c.id} className={c.id===active?"item on":"item"}>
+        <button onClick={()=>go(c.id)}>{c.title}</button>
+        <button aria-label="Hapus chat" onClick={()=>{if(busy===c.id)abort.current?.abort();setChats(p=>p.filter(x=>x.id!==c.id));if(active===c.id)setActive(null)}}>✕</button>
+      </div>)}{!chats.length&&<p>Belum ada riwayat.</p>}</nav>
+      <button className="new" onClick={()=>setSound(!sound)}>{sound?"🔊 Suara aktif":"🔇 Suara mati"}</button>
+    </aside></>}
+    <main>
+      <header>{!side&&<button className="round" onClick={()=>setSide(true)} aria-label="Buka menu">☰</button>}<span>{chat?.title}</span></header>
+      {!messages.length?<section className="lobby">
+        <div className="spark">✳</div><h1>{hello}, mau bikin apa?</h1>
+        {composer}
+        <div className="ideas">{[["Bikin proyek","Buatkan landing page sederhana, kirim sebagai file yang bisa saya unduh."],["Cek kode","Cari bug di file yang saya lampirkan lalu kirim versi perbaikannya."],["Belajar","Jelaskan cara kerja API dengan contoh sederhana."],["Cari ide","Beri saya 5 ide aplikasi yang bisa selesai dalam seminggu."]].map(([a,b])=><button key={a} onClick={()=>{setDraft(b);input.current?.focus()}}>{a}</button>)}</div>
+      </section>:<>
+        <div className="scroll"><div className="thread">
+          {messages.map((m,i)=>{const made=m.role==="assistant"?filesIn(m.content):[];return <article key={active+i} className={m.role}>
+            {m.files?.length>0&&<div className="chips">{m.files.map((f,j)=><span className="chip" key={j}>{f.name}</span>)}</div>}
+            {m.role==="user"?<div className="bubble">{m.content}</div>:<><div className="md"><Markdown remarkPlugins={[gfm]} components={{pre:Code,a:p=><a href={p.href} target="_blank" rel="noreferrer">{p.children}</a>}}>{m.content}</Markdown></div>
+              {made.length>0&&<div className="made"><b>{made.length} file siap diunduh</b>{made.map((f,j)=><button key={j} onClick={()=>download(new Blob([f.text]),f.name.split("/").pop())}>{f.name}<span>Unduh</span></button>)}<button className="all" onClick={()=>zip(made)}>Unduh semua (.zip)</button></div>}
+              <small>{m.model}</small></>}
+          </article>})}
+          {busy===active&&<Progress/>}<div ref={end}/>
+        </div></div>
+        {composer}
+      </>}
     </main>
+    {picker&&<div className="overlay" onClick={()=>setPicker(false)} onKeyDown={e=>e.key==="Escape"&&setPicker(false)}><div className="sheet" role="dialog" aria-label="Pilih model" onClick={e=>e.stopPropagation()}>
+      <input autoFocus value={q} onChange={e=>setQ(e.target.value)} placeholder="Cari model"/>
+      <div className="list">{Object.entries(GROUPS).map(([g,list])=>{const hit=list.filter(m=>m.includes(q.toLowerCase()));return hit.length>0&&<div key={g}><h4>{g}</h4>{hit.map(m=><button key={m} className={m===model?"on":""} onClick={()=>{setModel(m);setPicker(false)}}><span className="dot" style={{"--h":HUE[g]}}/>{m}{m===model&&<em>✓</em>}</button>)}</div>})}</div>
+    </div></div>}
   </div>;
 }
 
-createRoot(document.getElementById("root")).render(<App/>);
+class Guard extends React.Component{
+  state={bad:false};
+  static getDerivedStateFromError(){return {bad:true}}
+  render(){return this.state.bad?<div className="lobby"><h1>Ada yang error.</h1><button className="chip" onClick={()=>location.reload()}>Muat ulang</button></div>:this.props.children}
+}
+createRoot(document.getElementById("root")).render(<Guard><App/></Guard>);
