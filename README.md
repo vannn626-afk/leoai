@@ -48,3 +48,7 @@ Confirm this route and response schema with the provider's official documentatio
 ## Lampiran dan unduhan
 
 Lampirkan file teks/kode atau ZIP (maks. 200 ribu karakter). File buatan AI bisa diunduh satuan atau sebagai ZIP.
+
+## Plugin ZIP
+
+Isi ZIP: folder berisi `SKILL.md` (frontmatter `name`, `description`), atau `plugin.json` dengan `{"name","type":"api","value":"https://...{input}"}`. Ketik `/nama-skill` di chat. Contoh: `contoh-plugin/animasi-stik`.
