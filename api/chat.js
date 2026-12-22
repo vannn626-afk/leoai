@@ -1,5 +1,7 @@
 const BASE_URL = (process.env.BANSOS_BASE_URL || "https://bansos.gratis/v1").replace(/\/+$/, "");
 
+const SYSTEM = "Jawab dalam bahasa pengguna. Jika membuat atau memperbaiki file untuk diunduh, tulis tiap file lengkap dalam blok kode dengan empat backtick dan info: bahasa file=path/nama.ext. Aplikasi akan menyediakan tombol unduh dan ZIP. Hanya file teks.";
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
@@ -16,7 +18,7 @@ export default async function handler(req, res) {
     const upstream = await fetch(`${BASE_URL}/chat/completions`, {
       method: "POST",
       headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages, temperature, stream: false })
+      body: JSON.stringify({ model, messages: [{ role: "system", content: SYSTEM }, ...messages], temperature, stream: false })
     });
     const raw = await upstream.text();
     let data;
